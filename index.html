@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-je/pT/du0en/anWGpkxtAycLz0Koki1+3n8rvFczUIc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Stencil Maker</title>
+<style>
+:root{
+  --bg:#f4f3f0; --panel:#ffffff; --ink:#1d1f23; --muted:#6b7078; --line:#e2e0db;
+  --accent:#e8590c; --accent-ink:#fff; --field:#faf9f7; --warn:#b54708; --warn-bg:#fff4e5;
+  --view:#e9e7e2;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#16171a; --panel:#1f2125; --ink:#ececec; --muted:#9aa0a8; --line:#33363c;
+    --accent:#ff7a2f; --accent-ink:#111; --field:#26292e; --warn:#ffb46b; --warn-bg:#3a2a18;
+    --view:#121316;
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:baseline;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:17px;margin:0;letter-spacing:.02em}
+header span{color:var(--muted);font-size:13px}
+main{flex:1;display:flex;min-height:0}
+#panel{width:320px;flex:none;overflow:auto;background:var(--panel);border-right:1px solid var(--line);padding:4px 16px 24px}
+#viewWrap{flex:1;position:relative;min-width:0;background:var(--view)}
+#view{position:absolute;inset:0;overflow:hidden}
+#view > canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#view > .labels{position:absolute;inset:0;pointer-events:none}
+.dim{font:600 11px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:3px 5px;white-space:nowrap}
+section{border-bottom:1px solid var(--line);padding:12px 0}
+section:last-child{border-bottom:0}
+h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 8px}
+label{display:block;margin:8px 0 3px;font-size:13px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.row label{margin-top:6px}
+input[type=number],input[type=text],select,textarea{width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--field);color:var(--ink);font:inherit}
+textarea{resize:vertical;min-height:60px;font-size:16px;font-weight:600}
+input[type=file]{font-size:12px;max-width:100%}
+input[type=range]{width:100%;accent-color:var(--accent);margin:4px 0 0}
+.seg{display:flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.seg button{flex:1;border:0;background:var(--field);color:var(--ink);padding:7px 6px;font:inherit;cursor:pointer}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.btns{display:flex;gap:8px;margin-top:10px}
+.btns.wrap{flex-wrap:wrap}
+.btns.wrap .btn{flex:1 1 64px}
+.btn{flex:1;border:0;border-radius:7px;padding:10px;font:600 14px/1 inherit;font-family:inherit;cursor:pointer;background:var(--accent);color:var(--accent-ink)}
+.btn.alt{background:var(--field);color:var(--ink);border:1px solid var(--line)}
+.btn:disabled{opacity:.5;cursor:default}
+.linkbtn{background:none;border:0;color:var(--accent);padding:8px 0 0;font:inherit;font-size:12.5px;cursor:pointer}
+.hint{color:var(--muted);font-size:12px;margin:6px 0 0}
+#status{font-size:13px}
+#status .stat{display:flex;justify-content:space-between;padding:2px 0}
+#status .stat b{font-weight:600}
+#status .stat.sub{padding-left:10px;color:var(--muted);font-size:12.5px}
+#status .stat.sub b{font-weight:500;color:var(--ink)}
+.split{margin-top:10px}
+.split .lbl{display:flex;justify-content:space-between;font-size:12.5px}
+.split .lbl span{color:var(--muted)}
+.warn{background:var(--warn-bg);color:var(--warn);border-radius:6px;padding:7px 9px;margin-top:8px;font-size:12.5px}
+.hidden{display:none !important}
+.vbtns{position:absolute;top:10px;display:flex;gap:6px}
+#viewBtns{right:10px}
+#modeBtns{left:10px}
+.vbtns button{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:6px;padding:6px 10px;font:inherit;font-size:12px;cursor:pointer}
+.vbtns button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+#legend{position:absolute;left:10px;bottom:10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12px;display:flex;gap:12px}
+#legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+#busy{position:absolute;right:10px;bottom:10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12px}
+@media (max-width:760px){
+  main{flex-direction:column}
+  #panel{width:auto;border-right:0;border-bottom:1px solid var(--line);order:2;overflow:visible}
+  #viewWrap{height:55vh;flex:none;order:1}
+  #modeBtns{top:48px;right:10px;left:auto}
+}
+</style>
+<script src="vendor/clipper/clipper.js"></script>
+<script src="vendor/opentype/opentype.min.js"></script>
+<script type="importmap">{"imports":{
+  "three":"./vendor/three/three.module.min.js",
+  "three/addons/":"./vendor/three/addons/"
+}}</script>
+</head>
+<body>
+<header><h1>Stencil Maker</h1><span>Two-layer spray stencils with hidden tabs</span></header>
+<main>
+<div id="panel">
+  <section>
+    <h2>Source</h2>
+    <div class="seg" id="srcSeg"><button data-v="text" class="on">Text</button><button data-v="svg">SVG file</button></div>
+  </section>
+
+  <section id="textOpts">
+    <h2>Text</h2>
+    <textarea id="text" rows="2">PAINT 48</textarea>
+    <label for="font">Font</label>
+    <select id="font"></select>
+    <label for="fontFile">…or use your own font (TTF, OTF, WOFF)</label>
+    <input type="file" id="fontFile" accept=".ttf,.otf,.woff">
+    <div class="row">
+      <div><label for="height">Capital height (mm)</label><input type="number" id="height" value="30" min="3" step="1"></div>
+      <div><label for="spacing">Letter spacing (mm)</label><input type="number" id="spacing" value="1" step="0.5"></div>
+    </div>
+    <div class="row">
+      <div><label for="lineSpacing">Line spacing</label><input type="number" id="lineSpacing" value="1.0" min="0.5" step="0.05"></div>
+      <div><label>Align</label><div class="seg" id="alignSeg"><button data-v="left">L</button><button data-v="center" class="on">C</button><button data-v="right">R</button></div></div>
+    </div>
+  </section>
+
+  <section id="svgOpts" class="hidden">
+    <h2>SVG</h2>
+    <input type="file" id="svgFile" accept=".svg,image/svg+xml">
+    <p class="hint">Filled shapes become the cut-outs; white shapes drawn on top cut back out of them. Strokes and text are ignored, so convert them to paths first.</p>
+    <label for="svgWidth">Artwork width (mm)</label>
+    <input type="number" id="svgWidth" value="120" min="5" step="1">
+  </section>
+
+  <section>
+    <h2>Plate</h2>
+    <div class="row">
+      <div><label for="margin">Border (mm)</label><input type="number" id="margin" value="10" min="2" step="1"></div>
+      <div><label for="radius">Corner radius (mm)</label><input type="number" id="radius" value="4" min="0" step="1"></div>
+    </div>
+    <div class="row">
+      <div><label for="total">Total thickness (mm)</label><input type="number" id="total" value="3" min="1" step="0.1"></div>
+      <div><label for="gap">Paint gap layer (mm)</label><input type="number" id="gap" value="2" min="0.4" step="0.1"></div>
+    </div>
+    <p class="hint">The gap layer is the plain cut-out against the surface. Tabs sit in the layer above it, so paint can drift underneath them.</p>
+  </section>
+
+  <section>
+    <h2>Tabs</h2>
+    <div class="row">
+      <div><label for="tabWidth">Tab width (mm)</label><input type="number" id="tabWidth" value="2" min="0.6" step="0.2"></div>
+      <div><label>Per enclosed piece</label><div class="seg" id="countSeg"><button data-v="1">1</button><button data-v="2" class="on">2</button></div></div>
+    </div>
+    <label>Direction</label>
+    <div class="seg" id="dirSeg"><button data-v="v" class="on">Vertical</button><button data-v="h">Horizontal</button></div>
+    <p class="hint">Tabs are added only where a piece (the middle of an O, A, B…) would otherwise fall out. If a direction can't reach, the other one is tried.</p>
+  </section>
+
+  <section>
+    <h2>Printer</h2>
+    <div class="row">
+      <div><label for="bedW">Bed width (mm)</label><input type="number" id="bedW" value="220" min="50" step="1"></div>
+      <div><label for="bedD">Bed depth (mm)</label><input type="number" id="bedD" value="220" min="50" step="1"></div>
+    </div>
+    <label for="overlap">Joint overlap (mm)</label>
+    <input type="number" id="overlap" value="12" min="6" step="1">
+    <p class="hint">A stencil bigger than the bed is split into pieces that join with a glued overlap and alignment pegs. Splits go between words and letters, never through an enclosed piece.</p>
+    <div id="splitBox" class="hidden">
+      <div id="splitList"></div>
+      <button class="linkbtn" id="splitReset">Reset splits to automatic</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Result</h2>
+    <div id="status">—</div>
+    <label for="fname">File name</label>
+    <input type="text" id="fname" value="stencil">
+    <div class="btns"><button class="btn" id="dl3mf" disabled>Download 3MF</button></div>
+    <div class="btns wrap" id="stlBtns"></div>
+    <p class="hint" id="printHint"></p>
+  </section>
+</div>
+
+<div id="viewWrap">
+  <div id="view"></div>
+  <div id="modeBtns" class="vbtns hidden"><button data-mode="assembled" class="on">Assembled</button><button data-mode="exploded">Exploded</button><button data-mode="print">Print layout</button></div>
+  <div id="viewBtns" class="vbtns"><button id="dimBtn" class="on" title="Show length and height">Dimensions</button><button data-cam="3d">3D</button><button data-cam="top">Top</button><button data-cam="bottom">Underside</button></div>
+  <div id="legend"><span><i style="background:#8f99a8"></i>Gap layer</span><span><i style="background:#f08c3a"></i>Tab layer</span></div>
+  <div id="busy" class="hidden">Working…</div>
+</div>
+</main>
+
+<script type="module" src="js/app.js"></script>
+
+</body>
+</html>
