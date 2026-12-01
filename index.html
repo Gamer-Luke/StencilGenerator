@@ -5,6 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-je/pT/du0en/anWGpkxtAycLz0Koki1+3n8rvFczUIc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
 <title>Stencil Maker</title>
 <style>
 :root{
@@ -31,6 +32,7 @@ main{flex:1;display:flex;min-height:0}
 #view{position:absolute;inset:0;overflow:hidden}
 #view > canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 #view > .labels{position:absolute;inset:0;pointer-events:none}
+.pnum{font:700 12px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--accent-ink);background:var(--accent);border-radius:999px;padding:4px 8px}
 .dim{font:600 11px/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:3px 5px;white-space:nowrap}
 section{border-bottom:1px solid var(--line);padding:12px 0}
 section:last-child{border-bottom:0}
