@@ -263,41 +263,11 @@ function coverage(paths, start, step, ncol){
 }
 
 /**
- * Split the stencil into bed-sized pieces joined by a half-lap.
- * Even pieces ("A") own the lower half of every overlap and print as shown.
- * Odd pieces ("B") own the upper half and are exported flipped, so their overlap lies on the bed.
+ * Pick the positions of the cuts that run across X (each cut is a staircase that may step
+ * between bands of artwork, e.g. lines of text). Works in a frame where the cuts are vertical;
+ * horizontal cuts are found by calling this on transposed geometry.
  */
-function makePieces(base, o){
-  const W = base.width, H = base.height, BW = o.bedW, BD = o.bedD;
-  const fits = (a, b) => (a <= BW + 1e-6 && b <= BD + 1e-6) || (a <= BD + 1e-6 && b <= BW + 1e-6);
-  const warn = [];
-  const single = () => ({
-    pieces: [{type: 'A', layers: [
-      {paths: base.Gpaths, z0: 0, z1: o.gap, kind: 'gap'},
-      {paths: base.Tpaths, z0: o.gap, z1: o.total, kind: 'tab'}], w: W, h: H, fits: fits(W, H)}],
-    n: 1, warn, loose: base.floating, key: '1', seamPos: [], flip: false, lengthMM: Math.max(W, H)});
-  if (fits(W, H)) return single();
-
-  const flip = H > W;                                // split across the height instead
-  const X = p => flip ? tp(p) : p;
-  const C = X(base.C), G = X(base.Gpaths), T = X(base.Tpaths);
-  const pb = flip ? {minX: base.pb.minY, maxX: base.pb.maxY, minY: base.pb.minX, maxY: base.pb.maxX} : base.pb;
-  const Lp = Math.max(W, H), Hp = Math.min(W, H);
-  let Lmax;
-  if (Hp <= Math.min(BW, BD)) Lmax = Math.max(BW, BD);
-  else if (Hp <= Math.max(BW, BD)) Lmax = Math.min(BW, BD);
-  else {
-    Lmax = Math.max(BW, BD);
-    warn.push(`The stencil is ${Hp.toFixed(0)} mm the other way too, which is more than the bed. Splitting in both directions isn't supported yet, so make it smaller.`);
-  }
-  Lmax -= 1;
-  const ov = Math.max(4, o.overlap);
-  if (Lmax - ov < 20){
-    const r = single(); r.warn.push('The bed is too small to split this stencil with that overlap.'); return r;
-  }
-
-  // Horizontal bands of artwork (lines of text). Each band gets its own split position,
-  // so a split can step around letters line by line.
+function chooseCuts(C, keepOut, pb, n, Lmax, ov, manual){
   const yr = C.map(p => { const b = bboxOf([p]); return [b.minY, b.maxY, p]; }).sort((u, v) => u[0] - v[0]);
   const bands = [];
   for (const [a, b, p] of yr){
@@ -305,6 +275,7 @@ function makePieces(base, o){
     if (last && a < last.y1 + 1*S){ last.y1 = Math.max(last.y1, b); last.paths.push(p); }
     else bands.push({y0: a, y1: b, paths: [p], forbid: []});
   }
+  if (!bands.length) bands.push({y0: pb.minY, y1: pb.maxY, paths: [], forbid: []});
   const breaks = bands.slice(1).map((bd, k) => Math.round((bands[k].y1 + bd.y0)/2));
 
   const step = 0.5*S, start = pb.minX, end = pb.maxX;
@@ -315,27 +286,23 @@ function makePieces(base, o){
     for (let c=0;c<ncol;c++) bd.pre[c+1] = bd.pre[c] + cov[c]*step/(S*S);   // mm²
   }
   // never let an overlap touch an enclosed piece or its tabs
-  const keepOut = [...base.islandComps.map(c => bboxOf(X([c.outer]))), ...base.tabs.map(t => bboxOf(X([t])))];
   for (const f of keepOut) for (const bd of bands)
     if (f.maxY >= bd.y0 && f.minY <= bd.y1) bd.forbid.push([f.minX - S, f.maxX + S]);
 
   const ovU = ov*S, LmU = Lmax*S, minCore = 5*S;
   const hw = Math.round(ovU/2/step);
-  const ovr = o.splitOv || {};
-  let n = Math.max(2, Math.ceil((Lp - ov)/(Lmax - ov) - 1e-9));
-  let key, seams, manual;
+  let cuts;
   for (let attempt = 0; attempt < 5; attempt++, n++){
-    key = `${n}${flip ? 'v' : 'h'}`;
-    manual = ovr.key === key ? ovr.vals : [];
-    seams = [];
+    const man = attempt === 0 ? manual : [];
+    cuts = [];
     let prevMin = start, prevMax = start;
     for (let i = 0; i < n-1; i++){
       const left = i === 0 ? start : prevMin - ovU/2;
       const floor = (i === 0 ? start + ovU/2 : prevMax + ovU) + minCore;
       const ceil = end - ovU/2 - minCore;
       let lo, hi, target, lam;
-      if (manual[i] != null){
-        target = start + manual[i]*S; lo = Math.max(floor, target - 20*S); hi = Math.min(ceil, target + 20*S); lam = 3;
+      if (man[i] != null){
+        target = start + man[i]*S; lo = Math.max(floor, target - 20*S); hi = Math.min(ceil, target + 20*S); lam = 3;
       } else {
         target = start + (i+1)*(end - start)/n;
         hi = Math.min(ceil, left + LmU - ovU/2);
@@ -355,96 +322,233 @@ function makePieces(base, o){
         }
         return best ? Math.round(best.x) : Math.round(Math.min(Math.max(target, lo), hi));
       });
-      seams.push(xs); prevMin = Math.min(...xs); prevMax = Math.max(...xs);
+      cuts.push(xs); prevMin = Math.min(...xs); prevMax = Math.max(...xs);
     }
     let ok = true;
     for (let i=0;i<n;i++){
-      const l = i === 0 ? start : Math.min(...seams[i-1]) - ovU/2;
-      const r = i === n-1 ? end : Math.max(...seams[i]) + ovU/2;
+      const l = i === 0 ? start : Math.min(...cuts[i-1]) - ovU/2;
+      const r = i === n-1 ? end : Math.max(...cuts[i]) + ovU/2;
       if (r - l > LmU + S) ok = false;
     }
-    if (ok || manual.length) break;
+    if (ok || man.some(v => v != null)) break;
   }
 
-  // Regions left of each split, as a staircase that jumps between lines of text
+  // Region left of cut i, shifted by d: a staircase that jumps between bands.
   const pad = 20*S;
   const big = {minX: pb.minX - pad, maxX: pb.maxX + pad, minY: pb.minY - pad, maxY: pb.maxY + pad};
   const bigRect = [{X:big.minX,Y:big.minY},{X:big.maxX,Y:big.minY},{X:big.maxX,Y:big.maxY},{X:big.minX,Y:big.maxY}];
   const leftOf = (i, d) => {
     if (i < 0) return [];
-    if (i >= n-1) return [bigRect];
-    const xs = seams[i], pts = [{X: big.minX, Y: big.minY}, {X: xs[0] + d, Y: big.minY}];
+    if (i >= cuts.length) return [bigRect];
+    const xs = cuts[i], pts = [{X: big.minX, Y: big.minY}, {X: xs[0] + d, Y: big.minY}];
     breaks.forEach((y, k) => pts.push({X: xs[k] + d, Y: y}, {X: xs[k+1] + d, Y: y}));
     pts.push({X: xs[xs.length-1] + d, Y: big.maxY}, {X: big.minX, Y: big.maxY});
     return [pts.map(q => ({X: Math.round(q.X), Y: Math.round(q.Y)}))];
   };
+  // points along the centre line of cut i, every mm
+  const centreLine = i => {
+    const xs = cuts[i], out = [];
+    for (let y = pb.minY + S; y <= pb.maxY - S; y += S){
+      let k = 0; while (k < breaks.length && y > breaks[k]) k++;
+      out.push({X: xs[k], Y: Math.round(y)});
+    }
+    return out;
+  };
+  return {n: cuts.length + 1, cuts, leftOf, centreLine, pos: cuts.map(xs => (xs[0] - start)/S)};
+}
+
+// Fast "is this point inside these polygons" test (Clipper output: outer/hole parity).
+function insideTester(paths){
+  const items = paths.map(p => ({p, b: bboxOf([p])}));
+  return pt => {
+    let inside = false;
+    for (const {p, b} of items){
+      if (pt.X < b.minX || pt.X > b.maxX || pt.Y < b.minY || pt.Y > b.maxY) continue;
+      if (CL.Clipper.PointInPolygon(pt, p) !== 0) inside = !inside;
+    }
+    return inside;
+  };
+}
+
+const MAX_PIECES = 40;
+
+/**
+ * Split the stencil into a grid of bed-sized pieces joined by half-laps.
+ * Pieces alternate like a chessboard: "A" pieces own the lower half of every overlap and print
+ * as shown; "B" pieces own the upper half and are exported flipped, so their overlap lies on the bed.
+ */
+function makePieces(base, o){
+  const W = base.width, H = base.height, BW = o.bedW, BD = o.bedD;
+  const fits = (a, b) => (a <= BW + 1e-6 && b <= BD + 1e-6) || (a <= BD + 1e-6 && b <= BW + 1e-6);
+  const warn = [];
+  const single = () => ({
+    pieces: [{type: 'A', r: 0, c: 0, layers: [
+      {paths: base.Gpaths, z0: 0, z1: o.gap, kind: 'gap'},
+      {paths: base.Tpaths, z0: o.gap, z1: o.total, kind: 'tab'}], w: W, h: H, fits: fits(W, H)}],
+    n: 1, nx: 1, ny: 1, warn, loose: base.floating, key: '1', cuts: []});
+  if (fits(W, H)) return single();
+
+  const ov = Math.max(4, o.overlap);
+  const need = (L, Lm) => L <= Lm ? 1 : (Lm - ov < 20 ? Infinity : Math.max(2, Math.ceil((L - ov)/(Lm - ov) - 1e-9)));
+  // pieces can lie either way round on the bed; pick whichever needs fewest pieces
+  const plans = [[BW - 1, BD - 1], [BD - 1, BW - 1]].map(([lx, ly]) => ({lx, ly, nx: need(W, lx), ny: need(H, ly)}));
+  plans.sort((a, b) => (a.nx*a.ny - b.nx*b.ny) || (a.ny - b.ny));
+  const plan = plans[0];
+  if (!isFinite(plan.nx*plan.ny)){
+    const r = single(); r.warn.push('The bed is too small to split this stencil with that overlap.'); return r;
+  }
+  if (plan.nx*plan.ny > MAX_PIECES){
+    const r = single(); r.warn.push(`This stencil would need ${plan.nx*plan.ny} pieces to fit the bed. Make it smaller (the limit is ${MAX_PIECES} pieces).`); return r;
+  }
+
+  const ovU = ov*S;
+  const keepOut = [...base.islandComps.map(c => [c.outer]), ...base.tabs.map(t => [t])];
+  const pbT = {minX: base.pb.minY, maxX: base.pb.maxY, minY: base.pb.minX, maxY: base.pb.maxX};
+  const ovr = o.splitOv || {};
+  const keyOf = (nx, ny) => `${nx}x${ny}`;
+  const man = ovr.key === keyOf(plan.nx, plan.ny) ? ovr : {v: [], h: []};
+
+  // vertical cuts (between columns) and horizontal cuts (between rows, found on transposed geometry)
+  const V = plan.nx > 1 ? chooseCuts(base.C, keepOut.map(k => bboxOf(k)), base.pb, plan.nx, plan.lx, ov, man.v || []) : null;
+  const Hc = plan.ny > 1 ? chooseCuts(tp(base.C), keepOut.map(k => bboxOf(tp(k))), pbT, plan.ny, plan.ly, ov, man.h || []) : null;
+  const nx = V ? V.n : 1, ny = Hc ? Hc.n : 1, n = nx*ny;
+
+  const bigAll = (() => { const p = 30*S, b = base.pb; return [[{X:b.minX-p,Y:b.minY-p},{X:b.maxX+p,Y:b.minY-p},{X:b.maxX+p,Y:b.maxY+p},{X:b.minX-p,Y:b.maxY+p}]]; })();
+  const vLeft = (i, d) => V ? V.leftOf(i, d) : (i < 0 ? [] : bigAll);
+  const hAbove = (i, d) => Hc ? tp(Hc.leftOf(i, d)) : (i < 0 ? [] : bigAll);
+  const colWith = c => diff(vLeft(c, ovU/2), vLeft(c-1, -ovU/2));
+  const colCore = c => diff(vLeft(c, -ovU/2), vLeft(c-1, ovU/2));
+  const rowWith = r => diff(hAbove(r, ovU/2), hAbove(r-1, -ovU/2));
+  const rowCore = r => diff(hAbove(r, -ovU/2), hAbove(r-1, ovU/2));
 
   const h = Math.min(o.total/2, o.gap);              // height of the glued joint face
   const zr = [
-    {z0: 0, z1: h, foot: G, low: true, kind: 'gap'},
-    {z0: h, z1: o.gap, foot: G, low: false, kind: 'gap'},
-    {z0: o.gap, z1: o.total, foot: T, low: false, kind: 'tab'},
+    {z0: 0, z1: h, foot: base.Gpaths, low: true, kind: 'gap'},
+    {z0: h, z1: o.gap, foot: base.Gpaths, low: false, kind: 'gap'},
+    {z0: o.gap, z1: o.total, foot: base.Tpaths, low: false, kind: 'tab'},
   ].filter(z => z.z1 - z.z0 > 1e-6);
 
-  const P = [], types = [];
-  for (let i=0;i<n;i++){
-    const A = i % 2 === 0; types.push(A ? 'A' : 'B');
-    const withLaps = diff(leftOf(i, ovU/2), leftOf(i-1, -ovU/2));
-    const core = diff(leftOf(i, -ovU/2), leftOf(i-1, ovU/2));
+  const pos = [], types = [], P = [], upperRegion = [];
+  const cw = [], cc = [], rw = [], rc = [];
+  for (let c=0;c<nx;c++){ cw.push(colWith(c)); cc.push(colCore(c)); }
+  for (let r=0;r<ny;r++){ rw.push(rowWith(r)); rc.push(rowCore(r)); }
+  for (let r=0;r<ny;r++) for (let c=0;c<nx;c++){
+    const A = (r + c) % 2 === 0;
+    pos.push({r, c}); types.push(A ? 'A' : 'B');
+    const withLaps = inter(cw[c], rw[r]), core = inter(cc[c], rc[r]);
+    upperRegion.push(A ? core : withLaps);
     P.push(zr.map(z => inter(z.foot, z.low === A ? withLaps : core)));
   }
+  // where four pieces meet, two pieces claim the same corner square in each layer: first one keeps it
+  zr.forEach((_, k) => {
+    let claimed = [];
+    for (let i=0;i<n;i++){
+      if (claimed.length) P[i][k] = diff(P[i][k], claimed);
+      claimed = union(claimed.concat(P[i][k]));
+    }
+  });
 
-  const loose = fixConnectivity(P, zr);
+  // neighbours, nearest first (edge neighbours before corner neighbours)
+  const nbrs = P.map((_, i) => P.map((_, j) => j)
+    .filter(j => j !== i && Math.abs(pos[i].r - pos[j].r) <= 1 && Math.abs(pos[i].c - pos[j].c) <= 1)
+    .sort((a, b) => (Math.abs(pos[i].r - pos[a].r) + Math.abs(pos[i].c - pos[a].c)) - (Math.abs(pos[i].r - pos[b].r) + Math.abs(pos[i].c - pos[b].c))));
+
+  const loose = fixConnectivity(P, zr, nbrs, {
+    Cseg: segsOf(base.C), w: o.tabWidth*S, dir: o.dir, count: o.count, upperRegion,
+    fitsBB: bb => fits((bb.maxX - bb.minX)/S, (bb.maxY - bb.minY)/S)});
 
   // small clearance on the butt joints so pieces seat fully
   const snap = P.map(sl => sl.slice());
   for (let i=0;i<n;i++) zr.forEach((_, k) => {
     const nb = [];
-    for (const j of [i-1, i+1]) if (j >= 0 && j < n) nb.push(...snap[j][k]);
+    for (const j of nbrs[i]) nb.push(...snap[j][k]);
     if (nb.length) P[i][k] = diff(snap[i][k], offsetPaths(union(nb), JOINT_CLEAR*S));
   });
 
-  // alignment pegs in the top and bottom border strips
+  // alignment pegs: up to two per joint, as far apart as the joint allows
   const pegH = o.total - h - 0.2;
   const pegs = P.map(() => []);
   let pegless = 0;
-  for (let i=0;i<n-1;i++){
-    const a = i % 2 === 0 ? i : i+1, b = a === i ? i+1 : i;
+  const upperK = zr.map((z, k) => k).filter(k => !zr[k].low);
+  const joints = [];
+  for (let r=0;r<ny;r++) for (let c=0;c<nx;c++){
+    const i = r*nx + c;
+    if (c < nx-1) joints.push([i, i+1, V.centreLine(c)]);
+    if (r < ny-1) joints.push([i, i+nx, tp([Hc.centreLine(r)])[0]]);
+  }
+  const testers = P.map(sl => sl.map(insideTester));
+  const ring = (pt, rad) => { const out = [pt]; for (let q=0;q<16;q++){ const a = q*Math.PI/8; out.push({X: Math.round(pt.X + rad*Math.cos(a)), Y: Math.round(pt.Y + rad*Math.sin(a))}); } return out; };
+  for (const [i, j, line] of joints){
+    const a = types[i] === 'A' ? i : j, b = a === i ? j : i;
     let placed = 0;
     if (pegH >= 0.4){
-      const xs = seams[i], m = o.margin*S/2;
-      for (const [x, y] of [[xs[0], pb.minY + m], [xs[xs.length-1], pb.maxY - m]]){
-        const chk = [circleC(x, y, (HOLE_R + 0.6)*S)];
-        const okA = areaOf(diff(chk, P[a][0])) < 0.05*S*S;
-        const okB = zr.every((z, k) => z.low || areaOf(diff(chk, P[b][k])) < 0.05*S*S);
-        if (!okA || !okB) continue;
-        pegs[a].push(circleC(x, y, PEG_R*S));
-        zr.forEach((z, k) => { if (!z.low) P[b][k] = diff(P[b][k], [circleC(x, y, HOLE_R*S)]); });
+      const rad = (HOLE_R + 0.6)*S;
+      const ok = pt => ring(pt, rad).every(q => testers[a][0](q) && upperK.every(k => testers[b][k](q)));
+      const exact = pt => { const chk = [circleC(pt.X, pt.Y, rad)];
+        return areaOf(diff(chk, P[a][0])) < 0.05*S*S && upperK.every(k => areaOf(diff(chk, P[b][k])) < 0.05*S*S); };
+      const valid = line.filter(ok);
+      const chosen = [];
+      for (const pt of valid){ if (exact(pt)){ chosen.push(pt); break; } }
+      for (let q = valid.length-1; q >= 0 && chosen.length; q--){
+        const pt = valid[q];
+        if (Math.hypot(pt.X - chosen[0].X, pt.Y - chosen[0].Y) < 10*S) break;
+        if (exact(pt)){ chosen.push(pt); break; }
+      }
+      for (const pt of chosen){
+        pegs[a].push(circleC(pt.X, pt.Y, PEG_R*S));
+        for (const k of upperK) P[b][k] = diff(P[b][k], [circleC(pt.X, pt.Y, HOLE_R*S)]);
         placed++;
       }
     }
     if (!placed) pegless++;
   }
-  if (pegless) warn.push(`${pegless === 1 ? 'One split has' : pegless + ' splits have'} no alignment pegs. A border of at least 6 mm makes room for them.`);
+  if (pegless) warn.push(`${pegless === 1 ? 'One joint has' : pegless + ' joints have'} no alignment pegs because there's no solid area along the joint. A wider border makes room for them.`);
 
-  const back = flip ? tp : (p => p);
   const pieces = P.map((sl, i) => {
-    const layers = zr.map((z, k) => ({paths: back(sl[k]), z0: z.z0, z1: z.z1, kind: z.kind}));
-    if (pegs[i].length) layers.push({paths: back(pegs[i]), z0: h, z1: h + pegH, kind: 'gap'});
+    const layers = zr.map((z, k) => ({paths: sl[k], z0: z.z0, z1: z.z1, kind: z.kind}));
+    if (pegs[i].length) layers.push({paths: pegs[i], z0: h, z1: h + pegH, kind: 'gap'});
     const all = layers.flatMap(L => L.paths);
     const bb = all.length ? bboxOf(all) : {minX:0,maxX:0,minY:0,maxY:0};
     const w = (bb.maxX - bb.minX)/S, hh = (bb.maxY - bb.minY)/S;
-    return {type: types[i], layers, w, h: hh, fits: fits(w, hh)};
+    return {type: types[i], r: pos[i].r, c: pos[i].c, layers, w, h: hh, fits: fits(w, hh)};
   });
-  return {pieces, n, warn, loose, key, flip, lengthMM: Lp,
-          seamPos: seams.map(xs => (xs[0] - start)/S)};
+  const cuts = [];
+  if (V) V.pos.forEach((p, i) => cuts.push({fam: 'v', i, pos: p, max: W}));
+  if (Hc) Hc.pos.forEach((p, i) => cuts.push({fam: 'h', i, pos: p, max: H}));
+  return {pieces, n, nx, ny, warn, loose, key: keyOf(nx, ny), cuts};
 }
 
-// Any bit of a piece that isn't attached to the rest of it is handed to the neighbour it sits on.
-function fixConnectivity(P, zr){
+// A bit of a piece that isn't attached to the rest of it (e.g. part of an enclosed piece that a cut
+// had to go through) first gets its own tab; failing that it's handed to a neighbour it sits on,
+// as long as that neighbour still fits the bed.
+function fixConnectivity(P, zr, nbrs, ctx){
   const THR = 0.05*S*S, SPECK = 0.3*S*S;
+  const tabK = zr.length - 1;
   let loose = 0;
-  for (let iter = 0; iter < 6; iter++){
+
+  const tryTabs = (i, g, mainPaths) => {
+    const node = g.find(nd => nd.k === tabK);
+    if (!node || !mainPaths.length) return false;
+    const comp = {outer: node.paths[0], holes: node.paths.slice(1)};
+    const onMain = insideTester(mainPaths);
+    let added = 0;
+    for (const dir of [ctx.dir, ctx.dir === 'v' ? 'h' : 'v']){
+      const st = pieceStart(comp, dir);
+      if (!st) continue;
+      for (const sg of [1, -1]){
+        const t = scanTab(ctx.Cseg, st, dir, sg, ctx.w);
+        if (!t || !onMain(t.land)) continue;
+        const rect = inter([t.rect], ctx.upperRegion[i]);
+        if (areaOf(rect) < 0.2*S*S) continue;
+        P[i][tabK] = union(P[i][tabK].concat(rect));
+        if (++added >= ctx.count) return true;
+      }
+      if (added) return true;
+    }
+    return added > 0;
+  };
+
+  for (let iter = 0; iter < 8; iter++){
     let moved = false; loose = 0;
     for (let i = 0; i < P.length; i++){
       const nodes = [];
@@ -464,13 +568,21 @@ function fixConnectivity(P, zr){
       nodes.forEach((nd, j) => { const r = find(j); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(nd); });
       let mainKey = null, mainVol = -1;
       for (const [r, g] of groups){ const v = g.reduce((s, nd) => s + nd.vol, 0); if (v > mainVol){ mainVol = v; mainKey = r; } }
+      const mainTop = groups.get(mainKey).filter(nd => nd.k === tabK).flatMap(nd => nd.paths);
       for (const [r, g] of groups){
         if (r === mainKey) continue;
         const removeFrom = () => g.forEach(nd => { P[i][nd.k] = diff(P[i][nd.k], nd.paths); });
         if (g.reduce((s, nd) => s + nd.area, 0) < SPECK){ removeFrom(); continue; }
+        if (ctx && tryTabs(i, g, mainTop)){ moved = true; continue; }
+        const gbb = bboxOf(g.flatMap(nd => nd.paths));
         let target = -1;
-        for (const j of [i-1, i+1]){
-          if (j < 0 || j >= P.length) continue;
+        for (const j of nbrs[i]){
+          const all = P[j].flat();
+          if (ctx && all.length){
+            const bb = bboxOf(all);
+            const grown = {minX: Math.min(bb.minX, gbb.minX), maxX: Math.max(bb.maxX, gbb.maxX), minY: Math.min(bb.minY, gbb.minY), maxY: Math.max(bb.maxY, gbb.maxY)};
+            if (!ctx.fitsBB(grown)) continue;
+          }
           const attached = g.some(nd => {
             for (const kk of [nd.k - 1, nd.k + 1])
               if (kk >= 0 && kk < zr.length && areaOf(inter(nd.paths, P[j][kk])) > THR) return true;
@@ -922,11 +1034,9 @@ const M4 = () => new THREE.Matrix4();
 function pieceMatrices(mode){
   const {pieces, split, o} = built, n = pieces.length;
   if (n === 1 || mode === 'assembled') return pieces.map(() => M4());
-  if (mode === 'exploded') return pieces.map((p, i) => {
-    const d = (i - (n-1)/2) * 14;
-    return M4().makeTranslation(split.flip ? 0 : d, split.flip ? -d : 0, p.type === 'B' ? 5 : 0);
-  });
-  // print layout: B pieces flipped over, each turned to fit the bed, laid out in a row
+  if (mode === 'exploded') return pieces.map(p => M4().makeTranslation(
+    (p.c - (split.nx-1)/2) * 14, -(p.r - (split.ny-1)/2) * 14, p.type === 'B' ? 5 : 0));
+  // print layout: B pieces flipped over, each turned to fit the bed, laid out in the same grid
   const locals = pieces.map(p => {
     let m = M4();
     if (p.type === 'B') m = M4().makeTranslation(0, 0, o.total).multiply(M4().makeRotationX(Math.PI));
@@ -940,10 +1050,19 @@ function pieceMatrices(mode){
     return b;
   });
   const GAP = 40;   // room between pieces for the dimension labels
-  let cursor = 0;
-  const xs = boxes.map(b => { const x = cursor - b.min.x; cursor += (b.max.x - b.min.x) + GAP; return x; });
-  const shift = (cursor - GAP)/2;
-  return locals.map((m, i) => M4().makeTranslation(xs[i] - shift, -(boxes[i].min.y + boxes[i].max.y)/2, 0).multiply(m));
+  const colW = Array(split.nx).fill(0), rowH = Array(split.ny).fill(0);
+  pieces.forEach((p, i) => {
+    colW[p.c] = Math.max(colW[p.c], boxes[i].max.x - boxes[i].min.x);
+    rowH[p.r] = Math.max(rowH[p.r], boxes[i].max.y - boxes[i].min.y);
+  });
+  const sum = (arr, k) => arr.slice(0, k).reduce((t, v) => t + v, 0);
+  const totW = sum(colW, colW.length) + (split.nx-1)*GAP, totH = sum(rowH, rowH.length) + (split.ny-1)*GAP;
+  return locals.map((m, i) => {
+    const p = pieces[i], b = boxes[i];
+    const cx = sum(colW, p.c) + p.c*GAP + colW[p.c]/2 - totW/2;
+    const cy = totH/2 - (sum(rowH, p.r) + p.r*GAP + rowH[p.r]/2);
+    return M4().makeTranslation(cx - (b.min.x + b.max.x)/2, cy - (b.min.y + b.max.y)/2, 0).multiply(m);
+  });
 }
 
 function applyMode(reframe){
@@ -956,7 +1075,28 @@ function applyMode(reframe){
   const prev = frame;
   frame = {c: box.getCenter(new THREE.Vector3()), size};
   updateDims();
+  updatePieceLabels();
   if (reframe || !prev || Math.abs(prev.size - size)/prev.size > 0.35) setCam(camKind);
+}
+
+let numGroup = null;
+function updatePieceLabels(){
+  if (numGroup){ scene.remove(numGroup); numGroup.traverse(ob => { if (ob.isCSS2DObject) ob.element.remove(); }); numGroup = null; }
+  if (!built || built.pieces.length < 2) return;
+  numGroup = new THREE.Group();
+  built.pieces.forEach((p, i) => {
+    const b = new THREE.Box3(); p.meshes.forEach(m => b.expandByObject(m));
+    const el = document.createElement('div');
+    el.className = 'pnum'; el.textContent = String(i + 1);
+    el.title = pieceName(built.split, p, i);
+    const lbl = new CSS2DObject(el);
+    lbl.position.set((b.min.x + b.max.x)/2, (b.min.y + b.max.y)/2, b.max.z + 0.5);
+    numGroup.add(lbl);
+  });
+  scene.add(numGroup);
+}
+function pieceName(split, p, i){
+  return `Piece ${i+1}` + (split.nx > 1 && split.ny > 1 ? ` · row ${p.r+1}, col ${p.c+1}` : '') + (p.type === 'B' ? ' · flipped' : '');
 }
 
 function showResult(res, split, o){
@@ -967,10 +1107,10 @@ function showResult(res, split, o){
   built = {res, split, o, pieces: split.pieces.map((p, i) => {
     const geoms = pieceGeoms(p, res);
     const meshes = geoms.map(({g, kind}) => {
-      const m = new THREE.Mesh(g, MATS[kind][n > 1 ? i % 2 : 0]);
+      const m = new THREE.Mesh(g, MATS[kind][p.type === 'B' ? 1 : 0]);
       m.matrixAutoUpdate = false; group.add(m); return m;
     });
-    return {type: p.type, w: p.w, h: p.h, geoms, meshes};
+    return {type: p.type, r: p.r, c: p.c, w: p.w, h: p.h, geoms, meshes};
   })};
   scene.add(group);
   document.getElementById('modeBtns').classList.toggle('hidden', n < 2);
@@ -987,7 +1127,7 @@ function exportObjects(base){
 
 /* ============================== UI ============================== */
 const $ = id => document.getElementById(id);
-const state = {src: 'text', align: 'center', count: 2, dir: 'v', customFont: null, svgText: null, svgName: '', splitOv: {key: '', vals: []}};
+const state = {src: 'text', align: 'center', count: 2, dir: 'v', customFont: null, svgText: null, svgName: '', splitOv: {key: '', v: [], h: []}};
 const fontCache = new Map();
 
 for (const [name, slug, weights] of FONTS){
@@ -1042,7 +1182,7 @@ $('svgFile').onchange = async e => {
 ['text','font','height','spacing','lineSpacing','svgWidth','margin','radius','total','gap','tabWidth','bedW','bedD','overlap']
   .forEach(id => $(id).addEventListener('input', schedule));
 
-$('splitReset').onclick = () => { state.splitOv.vals = []; $('splitList').dataset.key = ''; schedule(); };
+$('splitReset').onclick = () => { state.splitOv.v = []; state.splitOv.h = []; $('splitList').dataset.key = ''; schedule(); };
 
 const num = (id, d) => { const v = parseFloat($(id).value); return isFinite(v) ? v : d; };
 function readOpts(){
@@ -1069,24 +1209,28 @@ function renderSplits(split){
   const box = $('splitBox'), list = $('splitList');
   if (split.n < 2){ box.classList.add('hidden'); list.dataset.key = ''; return; }
   box.classList.remove('hidden');
-  if (state.splitOv.key !== split.key) state.splitOv = {key: split.key, vals: []};
+  if (state.splitOv.key !== split.key) state.splitOv = {key: split.key, v: [], h: []};
+  const name = cut => `${cut.fam === 'v' ? 'Vertical' : 'Horizontal'} cut${split.cuts.filter(c => c.fam === cut.fam).length > 1 ? ' ' + (cut.i + 1) : ''}`;
   if (list.dataset.key !== split.key){
     list.dataset.key = split.key; list.innerHTML = '';
-    split.seamPos.forEach((pos, i) => {
+    split.cuts.forEach(cut => {
       const d = document.createElement('div'); d.className = 'split';
-      d.innerHTML = `<div class="lbl"><b>Split ${i+1}</b><span></span></div><input type="range" min="0" step="0.5" aria-label="Split ${i+1} position">`;
+      d.innerHTML = `<div class="lbl"><b></b><span></span></div><input type="range" min="0" step="0.5">`;
+      d.querySelector('b').textContent = name(cut);
       const r = d.querySelector('input');
-      r.max = split.lengthMM.toFixed(1); r.value = pos;
-      r.oninput = () => { state.splitOv.vals[i] = parseFloat(r.value); schedule(); };
+      r.setAttribute('aria-label', name(cut) + ' position');
+      r.max = cut.max.toFixed(1); r.value = cut.pos;
+      r.oninput = () => { state.splitOv[cut.fam][cut.i] = parseFloat(r.value); schedule(); };
       list.appendChild(d);
     });
   }
-  [...list.children].forEach((d, i) => {
-    const moved = state.splitOv.vals[i] != null;
-    d.querySelector('span').textContent = `${split.seamPos[i].toFixed(0)} mm from ${split.flip ? 'top' : 'left'}${moved ? ' · moved' : ''}`;
+  [...list.children].forEach((d, q) => {
+    const cut = split.cuts[q]; if (!cut) return;
+    const moved = state.splitOv[cut.fam][cut.i] != null;
+    d.querySelector('span').textContent = `${cut.pos.toFixed(0)} mm from ${cut.fam === 'v' ? 'left' : 'top'}${moved ? ' · moved' : ''}`;
     const r = d.querySelector('input');
-    r.max = split.lengthMM.toFixed(1);
-    if (!moved && document.activeElement !== r) r.value = split.seamPos[i];
+    r.max = cut.max.toFixed(1);
+    if (!moved && document.activeElement !== r) r.value = cut.pos;
   });
 }
 
@@ -1097,7 +1241,7 @@ function renderDownloads(split){
     const b = document.createElement('button');
     b.className = 'btn alt';
     b.textContent = n > 1 ? `STL ${i+1}` : 'STL';
-    b.title = n > 1 ? `Piece ${i+1}${p.type === 'B' ? ' (flipped)' : ''}` : 'Whole stencil';
+    b.title = n > 1 ? pieceName(split, p, i) : 'Whole stencil';
     b.onclick = () => {
       if (!current) return;
       const obs = exportObjects(fileBase());
@@ -1108,7 +1252,7 @@ function renderDownloads(split){
   $('dl3mf').disabled = false;
   $('dl3mf').textContent = n > 1 ? `Download 3MF (all ${n} pieces)` : 'Download 3MF';
   $('printHint').textContent = n > 1
-    ? 'Print every piece exactly as exported: the flipped pieces are already upside down so their overlap lies flat on the bed. Glue the overlaps with the pegs in the holes. The side without tabs goes against the wall.'
+    ? 'Print every piece exactly as exported: the flipped pieces are already upside down so their overlap lies flat on the bed. The numbers in the preview show where each piece goes. Glue the overlaps with the pegs in the holes. The side without tabs goes against the wall.'
     : 'Print it flat exactly as shown. The side on the bed goes against the wall; the tabs end up on the side facing you.';
 }
 
@@ -1140,8 +1284,8 @@ async function rebuild(){
     window.__stencil = current;
     let html = `<div class="stat"><span>Stencil</span><b>${res.width.toFixed(1)} × ${res.height.toFixed(1)} × ${o.total} mm</b></div>`;
     if (split.n > 1){
-      html += `<div class="stat"><span>Pieces</span><b>${split.n}</b></div>`;
-      split.pieces.forEach((p, i) => html += `<div class="stat sub"><span>Piece ${i+1}${p.type === 'B' ? ' (flipped)' : ''}</span><b>${p.w.toFixed(0)} × ${p.h.toFixed(0)} mm</b></div>`);
+      html += `<div class="stat"><span>Pieces</span><b>${split.nx > 1 && split.ny > 1 ? `${split.n} (${split.ny} rows × ${split.nx} columns)` : split.n}</b></div>`;
+      split.pieces.forEach((p, i) => html += `<div class="stat sub"><span>${pieceName(split, p, i)}</span><b>${p.w.toFixed(0)} × ${p.h.toFixed(0)} mm</b></div>`);
     }
     html += `<div class="stat"><span>Enclosed pieces</span><b>${res.islands}</b></div>
       <div class="stat"><span>Tabs added</span><b>${res.tabCount}</b></div>`;

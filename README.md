@@ -9,7 +9,7 @@ Stencils are printed as one piece with two layers:
 
 Because the tabs sit above a gap, paint drifts underneath them and the letters come out solid, with no stencil breaks.
 
-Stencils bigger than the printer bed are split into pieces between words and letters. The pieces join with a glued half-lap overlap and alignment pegs.
+Stencils bigger than the printer bed are split into pieces between words, letters and lines, in one direction or both (a grid of pieces). The pieces join with a glued half-lap overlap and alignment pegs. Pieces alternate like a chessboard: half print as shown and half are exported upside down, so every overlap prints flat on the bed without supports.
 
 Everything runs in the browser. Nothing is uploaded, and the page loads no files from other sites.
 
